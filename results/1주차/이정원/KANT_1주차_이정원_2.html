@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>이정원 · 1주차 모의면접 결과</title>
+<style>
+  body { font-family: system-ui, "Malgun Gothic", sans-serif; max-width: 820px; margin: 32px auto; padding: 0 16px; color: #17201c; }
+  h1 { font-size: 22px; margin-bottom: 6px; }
+  h2 { border-bottom: 2px solid #0f6b56; padding-bottom: 4px; margin-top: 28px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { border-bottom: 1px solid #d9ded9; padding: 8px; text-align: left; vertical-align: top; }
+  .ts { color: #66706b; font-size: 0.9em; }
+  .q-box { margin: 12px 0; padding: 10px 12px; border: 1px solid #e2e6e3; border-radius: 8px; }
+</style>
+</head>
+<body>
+  <h1>이정원 · 1주차 RAG</h1>
+  <p>2026-12-23 · <b>Total 9.5 / 20</b> (정확성 4.0 + 전달력 5.5)</p>
+
+  <h2>정확성 (4.0 / 10)</h2>
+  <ul>
+    <li><b>장점</b>: 표 데이터 전처리 경험과 미측정 부분을 지어내지 않고 솔직하게 인정한 점이 긍정적입니다.</li>
+    <li><b>단점</b>: RAG의 핵심 정의가 부정확하고 청킹 단점과 정량적 근거 설명이 크게 부족했습니다.</li>
+    <li><b>기타</b>: RAG의 R·A·G 단계와 청킹 전략별 장단점, 검색 평가 지표를 한 세트로 정리해 연습하세요.</li>
+  </ul>
+  
+            <div class="q-box">
+              <h3>Q1. RAG는 무엇인가요? — 3점 <span class="ts">(00:12)</span></h3>
+              <ul>
+                <li><b>장점</b>: 벡터 검색에 쓰이는 코사인 유사도와 Qdrant 같은 실제 벡터 DB 도구를 언급했습니다.</li>
+                <li><b>단점</b>: 질문에 대한 응답을 바로 찾는다고 부정확하게 정의했고 LLM 기반 증강·생성 과정을 누락했습니다.</li>
+                <li><b>기타</b>: RAG는 외부 지식을 검색해 프롬프트에 증강한 뒤 LLM이 근거 기반 답변을 생성해 환각을 줄이는 기법입니다.</li>
+              </ul>
+            </div>
+            
+            <div class="q-box">
+              <h3>Q2. 최근 사용해 본 청킹 방식과 그 장단점은 무엇인가요? (목록 외) — 5점 <span class="ts">(00:45)</span></h3>
+              <ul>
+                <li><b>장점</b>: 문장·문단 청킹 경험과 표의 컬럼명·내용을 매칭해 맥락을 살린 실무 접근이 구체적이었습니다.</li>
+                <li><b>단점</b>: 요구한 단점을 제대로 답하지 못했고 오버랩 여부도 평가 지표 없이 추측으로만 언급했습니다.</li>
+                <li><b>기타</b>: 오버랩 미적용의 경계 문맥 손실·청크 크기 불균형 한계를 짚고 Recall@K 등 지표로 비교해야 합니다.</li>
+              </ul>
+            </div>
+            
+
+  <h2>전달력 (5.5 / 10)</h2>
+  <ul>
+    <li><b>장점</b>: 답변 길이를 1분 이내로 간결하게 유지했고 모르는 정량 수치를 꾸며내지 않고 솔직히 답했습니다.</li>
+    <li><b>단점</b>: 결론부터 말하는 구조가 약하고 전문용어를 모호하게 사용해 실무적 전달력이 떨어졌습니다.</li>
+    <li><b>기타</b>: 두괄식으로 핵심을 먼저 말하고 용어 정의와 정량 근거를 2~3문장으로 묶는 연습을 하세요.</li>
+  </ul>
+  <p><b>말하기·억양 코멘트</b>: 말 속도는 무난하나 00:12, 00:47, 00:54, 01:06에 습관어 &#x27;어&#x27;가 반복되고 01:10과 01:21 부근에 짧은 침묵이 있습니다. 전반적으로 억양이 평탄하며 01:05에 &#x27;사용했었었고요&#x27;처럼 말끝이 꼬여 버벅이는 구간이 있었습니다.</p>
+  <table>
+    <tr><th>항목</th><th>점수</th><th>근거 시각</th><th>이유</th></tr>
+    <tr><td>질문 적합성</td><td>1.5점</td><td>00:12, 01:15</td><td>질문 의도에 맞춰 답변을 시작했으나 00:12에서 핵심 개념이 빗나갔고 01:15에서는 질문한 단점을 제시하지 못했습니다.</td></tr><tr><td>답변 구조·간결성</td><td>2.0점</td><td>00:12, 00:45</td><td>답변 길이는 모두 1분 이내로 간결했으나 결론·근거·예시 구조가 약하고 01:15 이후 마무리 논리가 흐려졌습니다.</td></tr><tr><td>이해 용이성</td><td>1.0점</td><td>00:13, 00:23</td><td>코사인 유사도와 쿼드란트 같은 용어를 풀어 설명하지 않고 외부 관리나 데이터 절약 등 모호한 표현으로 전달했습니다.</td></tr><tr><td>꼬리질문 대응</td><td>1.0점</td><td>00:45, 01:22</td><td>즉석 청킹 질문에서 미측정 지표를 지어내지 않고 솔직히 답했으나 요구한 단점의 요지를 끝내 잡지 못했습니다.</td></tr>
+  </table>
+
+  <h2>면접관 의견</h2><p>평균 점수: 5.0 / 10</p>
+</body>
+</html>
