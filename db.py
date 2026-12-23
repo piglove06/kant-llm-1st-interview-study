@@ -138,6 +138,17 @@ def create_week(topic: str = "", questions: str = "") -> int:
         return int(cur.lastrowid)
 
 
+def delete_week(week_id: int) -> bool:
+    """주차와 그 주차의 채점 기록·1등 기록을 DB에서 삭제한다. 마지막 남은 주차는 삭제하지 않는다."""
+    with get_conn() as conn:
+        if conn.execute("SELECT COUNT(*) AS cnt FROM weeks").fetchone()["cnt"] <= 1:
+            return False
+        conn.execute("DELETE FROM evaluations WHERE week_id = ?", (week_id,))
+        conn.execute("DELETE FROM winners WHERE week_id = ?", (week_id,))
+        conn.execute("DELETE FROM weeks WHERE id = ?", (week_id,))
+    return True
+
+
 def update_week(
     week_id: int,
     week_no: int,
@@ -192,10 +203,15 @@ def save_evaluation(record: dict[str, Any]) -> int:
         return int(cur.lastrowid)
 
 
+def set_html_path(eval_id: int, html_path: str) -> None:
+    with get_conn() as conn:
+        conn.execute("UPDATE evaluations SET html_path = ? WHERE id = ?", (html_path, eval_id))
+
+
 def list_evaluations_for_week(week_id: int) -> list[dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM evaluations WHERE week_id = ? ORDER BY id DESC",
+            "SELECT *, datetime(created_at, 'localtime') AS local_created_at FROM evaluations WHERE week_id = ? ORDER BY id DESC",
             (week_id,),
         ).fetchall()
     out = []
@@ -203,6 +219,7 @@ def list_evaluations_for_week(week_id: int) -> list[dict[str, Any]]:
         d = dict(r)
         d["ai_data"] = json.loads(d["ai_json"])
         d["interviewers"] = json.loads(d["interviewers_json"])
+        d["created_at"] = d.pop("local_created_at")  # DB에는 UTC로 저장되므로 PC 시간으로 바꿔 보여준다
         out.append(d)
     return out
 

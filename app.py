@@ -4,8 +4,8 @@ import streamlit as st
 from dotenv import load_dotenv
 
 import db
-from git_sync import load_git_config, sync_html_to_git
-from grader import DEFAULT_MODEL, GraderError, evaluate_audio_interview
+from git_sync import load_git_config, results_folder, sync_html_to_git
+from grader import DEFAULT_MODEL, GraderError, evaluate_audio_interview, load_api_keys
 from report import DELIVERY_LABELS, build_week_zip, save_candidate_html
 
 load_dotenv(override=False)
@@ -39,7 +39,28 @@ with st.sidebar:
     if st.button("새 주차 추가", width="stretch", key="btn_add_week"):
         db.create_week()
         st.rerun()
+
+    def _delete_week(week_id: int, label: str) -> None:
+        if db.delete_week(week_id):
+            st.session_state.pop("sidebar_week_select", None)
+            st.session_state["week_deleted"] = label
+
+    with st.popover("선택한 주차 삭제", width="stretch", disabled=len(weeks) <= 1):
+        result_count = len(db.list_evaluations_for_week(selected_week_id))
+        st.write(f"**{week_labels[selected_week_id]}**을(를) 삭제할까요?")
+        if result_count:
+            st.warning(f"채점 기록 {result_count}건과 1등 기록도 함께 삭제되며 되돌릴 수 없습니다. 저장된 HTML 파일은 남습니다.")
+        st.button(
+            "삭제",
+            type="primary",
+            key=f"btn_del_week_{selected_week_id}",
+            on_click=_delete_week,
+            args=(selected_week_id, week_labels[selected_week_id]),
+        )
+    if deleted_label := st.session_state.pop("week_deleted", None):
+        st.success(f"삭제했습니다: {deleted_label}")
     st.caption(f"사용 모델: `{configured_model}`")
+    st.caption(f"등록된 API 키: `{len(load_api_keys())}개` (채점할 때마다 다음 키 사용)")
     git_cfg = load_git_config()
     st.caption(f"Git 자동 저장: `{'켜짐' if git_cfg.enabled else '꺼짐'}` (`config.toml`)")
 
@@ -116,6 +137,16 @@ with tab_setup:
     dmax_sum = round(sum(dmax.values()), 1)
     st.caption(f"현재 전달력 배점 합계: {dmax_sum}점 (평가되지 않은 항목은 제외하고 10점 만점으로 자동 환산됩니다.)")
 
+    has_unsaved_setup = (int(week_no_in), topic_in.strip(), questions_in, extra_in.strip(), dmax) != (
+        int(current_week["week_no"]),
+        current_week["topic"],
+        current_week["questions"],
+        current_week["extra_prompt"],
+        current_week["delivery_max"],
+    )
+    if has_unsaved_setup:
+        st.warning("저장하지 않은 변경이 있습니다. [설정 저장]을 눌러야 채점에 반영됩니다.")
+
     def _reset_delivery_weights(week_id: int) -> None:
         wk_no = int(st.session_state.get(f"week_no_{week_id}", current_week["week_no"]))
         wk_topic = str(st.session_state.get(f"topic_{week_id}", current_week["topic"]))
@@ -149,7 +180,7 @@ with tab_rubric:
     st.caption("채점자: AI 관련 직무(LLM, RAG, ML) 시니어 면접관 · 점수를 후하게 주지 않습니다.")
     for item_name, desc in RUBRIC_GUIDE:
         st.markdown(f"- **{item_name}**: {desc}")
-    st.info("면접관 전달력 점수가 입력되면 최종 전달력 = AI 50% + 면접관 평균 50%로 계산됩니다. Total = 정확성(10) + 전달력(10).")
+    st.info("Total = 정확성(10) + 전달력(10). 면접관 점수는 Total에 반영하지 않고 결과 파일의 면접관 의견에 평균과 면접관별 점수·코멘트를 표시합니다.")
 
 with tab_guide:
     st.subheader("녹음 시 주의사항 및 팁")
@@ -184,108 +215,145 @@ with tab_guide:
 """
     )
 
+ERROR_TITLES = {
+    "busy": "Gemini 서버 문제",
+    "upload": "업로드 실패",
+    "quota": "API 한도 초과",
+    "schema": "JSON 형식 오류",
+    "api": "API 설정/호출 오류",
+}
+
+
+def _interviewer_inputs(week_id: int, candidate: str) -> list[dict]:
+    """면접생 1명에 대한 면접관별 점수·이유 입력칸을 그리고, 입력된 내용을 반환한다."""
+    records: list[dict] = []
+    for name in [m for m in members if m != candidate]:
+        c1, c2 = st.columns([1, 3], vertical_alignment="bottom")
+        with c1:
+            use_score = st.checkbox(f"{name} 점수 입력", key=f"chk_{week_id}_{candidate}_{name}")
+            score = st.number_input(
+                f"{name} 점수",
+                min_value=1,
+                max_value=10,
+                value=7,
+                disabled=not use_score,
+                key=f"sc_{week_id}_{candidate}_{name}",
+            )
+        with c2:
+            reason = st.text_input(f"{name} 이유(선택)", key=f"rs_{week_id}_{candidate}_{name}")
+        if use_score or reason.strip():
+            records.append({"name": name, "score": int(score) if use_score else None, "reason": reason})
+    return records
+
+
+def _grade_one(week: dict, candidate: str, audio_file, int_records: list[dict], on_retry) -> list[tuple[str, str]]:
+    """면접생 1명을 채점해 DB·HTML·Git에 저장하고, 화면에 보여줄 (종류, 메시지) 목록을 반환한다."""
+    week_no = int(week["week_no"])
+    result = evaluate_audio_interview(
+        audio_bytes=audio_file.getvalue(),
+        filename=audio_file.name,
+        candidate=candidate,
+        week_no=week_no,
+        topic=week["topic"],
+        questions=week["questions"],
+        extra_prompt=week["extra_prompt"],
+        delivery_max=week["delivery_max"],
+        on_retry=on_retry,
+    )
+    payload = result["payload"]
+    record = {
+        "week_id": week["id"],
+        "candidate": candidate,
+        "audio_filename": audio_file.name,
+        "transcript": payload.get("transcript_summary", ""),
+        "ai_data": payload,
+        "interviewers": int_records,
+        **result["scores"],
+        "html_path": "",
+    }
+    record["id"] = db.save_evaluation(record)
+    html_path = save_candidate_html(record, week_no, week["topic"], results_folder(week_no, candidate))
+    db.set_html_path(record["id"], str(html_path))
+
+    messages = [("success", f"{candidate}님 채점 완료: `{html_path.name}` (API 키 {result['key_order']} 사용)")]
+    git_res = sync_html_to_git(html_path, week_no, candidate)
+    if not git_res.skipped:
+        if git_res.ok:
+            messages.append(("info", git_res.message))
+        else:
+            messages.append(("warning", f"{candidate}님 Git 자동 저장 안내: {git_res.message}"))
+    return messages
+
+
 with tab_run:
     if len(members) < 2:
         st.warning("1. 설정 탭에서 인원을 2명 이상 등록하세요.")
     else:
-        candidate = st.selectbox("면접생 선택", options=members, key="run_candidate")
-        interviewers = [m for m in members if m != candidate]
-        st.caption(f"면접관(서로 구분하지 않음): {', '.join(interviewers)}")
-
-        audio_file = st.file_uploader(
-            "면접생 1명 음성파일 업로드 (mp3/m4a/wav)",
-            type=["mp3", "m4a", "wav"],
-            key=f"audio_{current_week['id']}_{candidate}",
+        week_id = current_week["id"]
+        st.caption(
+            "면접생별로 음성파일을 1개씩 올리면 위에서부터 한 명씩 차례로 채점합니다. 파일을 올리지 않은 사람은 건너뜁니다. "
+            "면접관 점수는 선택이며 Total에는 반영하지 않습니다. 결과 파일에는 면접관 이름, 점수, 이유가 표시됩니다."
         )
+        if has_unsaved_setup:
+            st.warning("1. 설정 탭에 저장하지 않은 변경이 있습니다. 저장해야 채점에 반영됩니다.")
+        if not current_week["questions"].strip():
+            st.warning("이 주차의 질문 목록이 비어 있습니다. 비어 있어도 채점은 되지만 모든 질문이 '목록 외'로 표시됩니다.")
 
-        st.markdown("**면접관 전달력 점수 (1~10, 선택)**")
-        int_scores: list[float] = []
-        int_records: list[dict] = []
-        for name in interviewers:
-            c1, c2 = st.columns([1, 3], vertical_alignment="bottom")
-            with c1:
-                use_score = st.checkbox(f"{name} 점수 입력", key=f"chk_{current_week['id']}_{candidate}_{name}")
-                sc = st.number_input(
-                    f"{name} 점수",
-                    min_value=1,
-                    max_value=10,
-                    value=7,
-                    disabled=not use_score,
-                    key=f"sc_{current_week['id']}_{candidate}_{name}",
+        graded_files: set = st.session_state.setdefault("graded_files", set())
+        week_evals = db.list_evaluations_for_week(week_id)
+        jobs = []  # 이번에 채점할 (면접생, 음성파일, 면접관 입력)
+        for m in members:
+            with st.container(border=True):
+                audio = st.file_uploader(
+                    f"**{m}** 음성파일 (mp3/m4a/wav)",
+                    type=["mp3", "m4a", "wav"],
+                    key=f"audio_{week_id}_{m}",
                 )
-            with c2:
-                rs = st.text_input(f"{name} 이유(선택)", key=f"rs_{current_week['id']}_{candidate}_{name}")
-            if use_score:
-                int_scores.append(float(sc))
-                int_records.append({"name": name, "score": int(sc), "reason": rs})
-            elif rs.strip():
-                int_records.append({"name": name, "score": None, "reason": rs})
-
-        if st.button("AI 채점", type="primary", disabled=audio_file is None, key="btn_grade"):
-            retry_notice = st.empty()
-
-            def _show_retry(attempt: int, total: int, delay: int) -> None:
-                retry_notice.info(f"Gemini 서버가 혼잡합니다. {delay}초 뒤 자동으로 다시 시도합니다 ({attempt}/{total}).")
-
-            try:
-                with st.spinner("음성 업로드 및 시니어 면접관 AI 채점 중... (보통 1~2분, 서버 혼잡 시 더 걸림)"):
-                    result = evaluate_audio_interview(
-                        audio_bytes=audio_file.getvalue(),
-                        filename=audio_file.name,
-                        candidate=candidate,
-                        week_no=int(current_week["week_no"]),
-                        topic=current_week["topic"],
-                        questions=current_week["questions"],
-                        extra_prompt=current_week["extra_prompt"],
-                        delivery_max=current_week["delivery_max"],
-                        interviewer_scores=int_scores,
-                        on_retry=_show_retry,
-                    )
-                retry_notice.empty()
-                scores = result["scores"]
-                payload = result["payload"]
-                record = {
-                    "week_id": current_week["id"],
-                    "candidate": candidate,
-                    "audio_filename": audio_file.name,
-                    "transcript": payload.get("transcript_summary", ""),
-                    "ai_data": payload,
-                    "interviewers": int_records,
-                    "accuracy_score": scores["accuracy_score"],
-                    "delivery_ai_score": scores["delivery_ai_score"],
-                    "delivery_final_score": scores["delivery_final_score"],
-                    "total_score": scores["total_score"],
-                    "html_path": "",
-                }
-                eval_id = db.save_evaluation(record)
-                record["id"] = eval_id
-                html_path = save_candidate_html(record, int(current_week["week_no"]), current_week["topic"])
-                with db.get_conn() as conn:
-                    conn.execute("UPDATE evaluations SET html_path = ? WHERE id = ?", (str(html_path), eval_id))
-                st.success(f"{candidate}님 채점 완료! 결과 HTML을 저장했습니다: `{html_path.name}` (5. 결과 탭에서 다운로드 가능)")
-
-                git_res = sync_html_to_git(html_path, int(current_week["week_no"]), candidate)
-                if not git_res.skipped:
-                    if git_res.ok:
-                        st.info(git_res.message)
+                with st.expander("면접관 점수 입력 (1~10, 선택)"):
+                    int_records = _interviewer_inputs(week_id, m)
+                latest = next((e for e in week_evals if e["candidate"] == m), None)
+                if latest:
+                    with st.expander("최근 채점의 받아쓴 글 보기"):
+                        st.text(latest["transcript"] or "판단 불가")
+                if audio is not None:
+                    if (week_id, m, audio.file_id) in graded_files:
+                        st.caption("이 파일은 채점을 마쳤습니다. 다시 채점하려면 파일을 지우고 다시 올리세요.")
                     else:
-                        st.warning(f"Git 자동 저장 안내: {git_res.message}")
-            except GraderError as e:
-                retry_notice.empty()
-                labels = {
-                    "busy": "Gemini 서버 혼잡",
-                    "upload": "업로드 실패",
-                    "quota": "API 한도 초과",
-                    "schema": "JSON 형식 오류",
-                    "api": "API 설정/호출 오류",
-                }
-                st.error(f"{e.message} — 확인 후 [AI 채점] 버튼을 다시 눌러 주세요.", title=labels.get(e.category, "채점 오류"))
+                        jobs.append((m, audio, int_records))
 
-        candidate_evals = [e for e in db.list_evaluations_for_week(current_week["id"]) if e["candidate"] == candidate]
-        if candidate_evals:
-            latest_for_candidate = candidate_evals[0]
-            with st.expander(f"받아쓴 글 보기 ({candidate} · 필요할 때만 펼치기)", expanded=False):
-                st.text(latest_for_candidate["transcript"] or "판단 불가")
+        contents = [audio.getvalue() for _, audio, _ in jobs]
+        if len(set(contents)) < len(contents):
+            st.warning("서로 다른 면접생에게 같은 음성파일이 올라가 있습니다. 파일을 확인하세요.")
+
+        btn_col, spin_col = st.columns([1, 4], vertical_alignment="center")
+        with btn_col:
+            grade_clicked = st.button(f"AI 채점 ({len(jobs)}명)", type="primary", disabled=not jobs, key="btn_grade")
+        if grade_clicked:
+            st.warning("채점이 끝날 때까지 다른 버튼을 누르거나 새로고침하지 마세요. 누르면 남은 채점이 중단됩니다.")
+            progress = st.progress(0.0)
+            retry_notice = st.empty()
+            messages = st.session_state["grade_messages"] = []
+
+            def _show_retry(label: str, attempt: int, total: int, delay: int) -> None:
+                retry_notice.info(f"{label}: {delay}초 뒤 자동으로 다시 시도합니다 ({attempt}/{total}).")
+
+            for idx, (m, audio, int_records) in enumerate(jobs):
+                progress.progress(idx / len(jobs), text=f"{idx}/{len(jobs)}명 완료 · 1명당 보통 1~2분, 서버 혼잡 시 더 걸림")
+                try:
+                    with spin_col, st.spinner(f"{m}님 채점 중 ({idx + 1}/{len(jobs)})", show_time=True):
+                        messages.extend(_grade_one(current_week, m, audio, int_records, _show_retry))
+                    graded_files.add((week_id, m, audio.file_id))
+                except GraderError as e:
+                    messages.append(("error", f"{m}님 {ERROR_TITLES.get(e.category, '채점 오류')}: {e.message}"))
+                except Exception as e:  # 한 명에서 예상 못 한 오류가 나도 나머지는 계속 채점한다
+                    messages.append(("error", f"{m}님 채점 중 오류: {e}"))
+                retry_notice.empty()
+            st.rerun()
+
+        for kind, text in st.session_state.get("grade_messages", []):
+            getattr(st, kind)(text)
+        if any(kind == "error" for kind, _ in st.session_state.get("grade_messages", [])):
+            st.caption("실패한 사람의 파일은 그대로 남아 있습니다. [AI 채점]을 다시 누르면 남은 사람만 채점합니다.")
 
 with tab_results:
     st.subheader("주차별 1등")
@@ -306,13 +374,14 @@ with tab_results:
     if not latest_by_who:
         st.caption("이번 주 채점 결과가 아직 없습니다.")
     for ev in latest_by_who:
-        p = Path(ev["html_path"]) if ev["html_path"] else save_candidate_html(ev, int(current_week["week_no"]), current_week["topic"])
-        if not p.exists():
-            p = save_candidate_html(ev, int(current_week["week_no"]), current_week["topic"])
+        p = Path(ev["html_path"]) if ev["html_path"] else None
+        if p is None or not p.exists():
+            week_no = int(current_week["week_no"])
+            p = save_candidate_html(ev, week_no, current_week["topic"], results_folder(week_no, ev["candidate"]))
         html_paths.append(p)
         c1, c2 = st.columns([3, 1], vertical_alignment="center")
         with c1:
-            st.write(f"**{ev['candidate']}** (저장 시각: {ev['created_at']})")
+            st.write(f"**{ev['candidate']}** · {ev['created_at'][:16]} 채점")
         with c2:
             st.download_button(
                 "HTML 다운로드",
@@ -323,11 +392,10 @@ with tab_results:
             )
 
     if html_paths:
-        zip_path = build_week_zip(int(current_week["week_no"]), html_paths)
         st.download_button(
             "전원 HTML ZIP 저장",
-            data=zip_path.read_bytes(),
-            file_name=zip_path.name,
+            data=build_week_zip(html_paths),
+            file_name=f"KANT_{current_week['week_no']}주차_전원결과.zip",
             mime="application/zip",
             key="btn_dl_zip",
         )

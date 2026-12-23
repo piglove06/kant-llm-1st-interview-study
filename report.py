@@ -1,10 +1,9 @@
 import html
+import io
 import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-
-OUTPUT_DIR = Path(__file__).resolve().parent / "outputs"
 
 DELIVERY_LABELS = {
     "fit": "질문 적합성",
@@ -18,11 +17,18 @@ def _esc(text: Any) -> str:
     return html.escape(str(text if text is not None else ""))
 
 
-def _interviewer_avg_text(interviewers: list[dict[str, Any]]) -> str:
+def _interviewer_section(interviewers: list[dict[str, Any]]) -> str:
+    """면접관 평균 점수와 면접관별 점수·코멘트를 HTML로 만든다. 입력이 없으면 빈 문자열."""
+    if not interviewers:
+        return ""
     scored = [h["score"] for h in interviewers if h.get("score") is not None]
-    if not scored:
-        return "-"
-    return f"{round(sum(scored) / len(scored), 1)}"
+    avg = f"{round(sum(scored) / len(scored), 1)} / 10" if scored else "점수 없음"
+    rows = "".join(
+        f"<li><b>{_esc(h.get('name'))}</b>: "
+        f"{'점수 없음' if h.get('score') is None else str(h['score']) + '점'} — {_esc(h.get('reason') or '코멘트 없음')}</li>"
+        for h in interviewers
+    )
+    return f"<h2>면접관 의견</h2><p>평균 점수: {avg} (Total에 반영하지 않음)</p><ul>{rows}</ul>"
 
 
 def build_candidate_html(record: dict[str, Any], week_no: int, topic: str) -> str:
@@ -32,7 +38,6 @@ def build_candidate_html(record: dict[str, Any], week_no: int, topic: str) -> st
     del_c = payload.get("delivery_comments", {})
     questions = payload.get("questions", [])
     delivery_items = payload.get("delivery_items", [])
-    interviewers = record.get("interviewers", [])
     date_str = str(record.get("created_at") or datetime.now().strftime("%Y-%m-%d"))[:10]
 
     q_rows = []
@@ -60,11 +65,6 @@ def build_candidate_html(record: dict[str, Any], week_no: int, topic: str) -> st
         d_rows.append(
             f"<tr><td>{_esc(DELIVERY_LABELS.get(key, key))}</td><td>{pts}</td><td>{_esc(item.get('evidence_ts'))}</td><td>{_esc(reason)}</td></tr>"
         )
-
-    h_rows = "".join(
-        f"<li>{_esc(h.get('name'))}: {h.get('score') if h.get('score') is not None else '-'}점 — {_esc(h.get('reason') or '-')}</li>"
-        for h in interviewers
-    )
 
     return f"""<!DOCTYPE html>
 <html lang="ko">
@@ -95,7 +95,6 @@ def build_candidate_html(record: dict[str, Any], week_no: int, topic: str) -> st
   {"".join(q_rows)}
 
   <h2>전달력 ({record["delivery_final_score"]} / 10)</h2>
-  <p>AI 전달력: {record["delivery_ai_score"]} · 면접관 평균: {_interviewer_avg_text(interviewers)}</p>
   <ul>
     <li><b>장점</b>: {_esc(del_c.get("good"))}</li>
     <li><b>단점</b>: {_esc(del_c.get("bad"))}</li>
@@ -107,28 +106,42 @@ def build_candidate_html(record: dict[str, Any], week_no: int, topic: str) -> st
     {"".join(d_rows)}
   </table>
 
-  {"<h2>면접관 의견</h2><ul>" + h_rows + "</ul>" if h_rows else ""}
+  {_interviewer_section(record.get("interviewers", []))}
 </body>
 </html>
 """
 
 
-def save_candidate_html(record: dict[str, Any], week_no: int, topic: str) -> Path:
-    """면접생 1명의 HTML 파일을 outputs/week_N 폴더에 저장한다."""
-    week_dir = OUTPUT_DIR / f"week_{week_no}"
-    week_dir.mkdir(parents=True, exist_ok=True)
-    safe_name = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in record["candidate"])
-    path = week_dir / f"KANT_{week_no}주차_{safe_name}_{record['id']}.html"
+def _next_html_name(week_no: int, candidate: str, folder: Path) -> str:
+    """같은 이름의 파일이 폴더에 있으면 뒤 숫자를 1씩 올려 비어 있는 이름을 찾는다."""
+    safe_name = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in candidate)
+    number = 1
+    while (folder / f"KANT_{week_no}주차_{safe_name}_{number}.html").exists():
+        number += 1
+    return f"KANT_{week_no}주차_{safe_name}_{number}.html"
+
+
+def save_candidate_html(record: dict[str, Any], week_no: int, topic: str, folder: Path) -> Path:
+    """면접생 1명의 HTML 파일을 folder(results/N주차/이름)에 저장한다.
+
+    이미 저장한 적 있는 결과(html_path 있음)는 같은 이름으로 다시 만들고,
+    새 결과는 폴더 안에서 겹치지 않는 번호를 붙인다.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    if record.get("html_path"):
+        name = Path(record["html_path"]).name
+    else:
+        name = _next_html_name(week_no, record["candidate"], folder)
+    path = folder / name
     path.write_text(build_candidate_html(record, week_no, topic), encoding="utf-8")
     return path
 
 
-def build_week_zip(week_no: int, html_paths: list[Path]) -> Path:
-    """이번 주 인원별 HTML 파일들을 하나의 ZIP 파일로 묶어 저장한다."""
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    zip_path = OUTPUT_DIR / f"KANT_{week_no}주차_전원결과.zip"
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+def build_week_zip(html_paths: list[Path]) -> bytes:
+    """이번 주 인원별 HTML 파일들을 ZIP으로 묶어 내용을 반환한다(파일로 저장하지 않음)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for p in html_paths:
             if p.exists():
                 zf.write(p, arcname=p.name)
-    return zip_path
+    return buf.getvalue()

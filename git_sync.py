@@ -1,5 +1,4 @@
 import os
-import shutil
 import subprocess
 import tomllib
 from dataclasses import dataclass
@@ -92,13 +91,25 @@ def _push(repo_dir: Path, branch: str) -> tuple[bool, str]:
     return res.returncode == 0, res.stderr.strip() or res.stdout.strip()
 
 
+def _repo_dir(cfg: GitConfig) -> Path:
+    repo_dir = Path(cfg.repo_path).expanduser()
+    return repo_dir if repo_dir.is_absolute() else (CONFIG_PATH.parent / repo_dir).resolve()
+
+
+def results_folder(week_no: int, candidate: str, config: GitConfig | None = None) -> Path:
+    """결과 HTML이 들어갈 '{results_dir}/{주차}주차/{이름}' 폴더 경로를 반환한다."""
+    cfg = config or load_git_config()
+    base = _repo_dir(cfg) / _safe_name(cfg.results_dir) if cfg.results_dir else _repo_dir(cfg)
+    return base / _safe_name(cfg.week_folder_format.format(week=week_no)) / _safe_name(candidate)
+
+
 def sync_html_to_git(
     html_path: Path,
     week_no: int,
     candidate: str,
     config: GitConfig | None = None,
 ) -> GitSyncResult:
-    """HTML 결과 파일을 Git 저장소의 '{주차}주차/{이름}/' 폴더에 저장하고 필요 시 push한다."""
+    """results_folder()에 저장된 HTML 결과 파일을 커밋하고 push한다."""
     cfg = config or load_git_config()
     if not cfg.enabled:
         return GitSyncResult(ok=True, skipped=True, message="Git 자동 저장이 꺼져 있습니다(config.toml).")
@@ -106,9 +117,7 @@ def sync_html_to_git(
     if not cfg.repo_path:
         return GitSyncResult(ok=False, message="config.toml의 repo_path가 비어 있습니다.")
 
-    repo_dir = Path(cfg.repo_path).expanduser()
-    if not repo_dir.is_absolute():
-        repo_dir = (CONFIG_PATH.parent / repo_dir).resolve()
+    repo_dir = _repo_dir(cfg)
     if not repo_dir.exists() or not (repo_dir / ".git").exists():
         return GitSyncResult(
             ok=False,
@@ -116,26 +125,20 @@ def sync_html_to_git(
         )
 
     week_folder = cfg.week_folder_format.format(week=week_no)
-    base_dir = repo_dir / _safe_name(cfg.results_dir) if cfg.results_dir else repo_dir
-    target_dir = base_dir / _safe_name(week_folder) / _safe_name(candidate)
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target_path = target_dir / html_path.name
-    shutil.copy2(html_path, target_path)
-
     if not cfg.auto_push:
         return GitSyncResult(
             ok=True,
-            saved_path=target_path,
+            saved_path=html_path,
             pushed=False,
-            message=f"Git 폴더에 복사 완료 (push 꺼짐): {target_path}",
+            message=f"결과 폴더에 저장 완료 (push 꺼짐): {html_path}",
         )
 
-    rel_path = target_path.relative_to(repo_dir).as_posix()
+    rel_path = html_path.relative_to(repo_dir).as_posix()
     add_res = _run_git(["add", rel_path], cwd=repo_dir)
     if add_res.returncode != 0:
         return GitSyncResult(
             ok=False,
-            saved_path=target_path,
+            saved_path=html_path,
             message=f"git add 실패: {add_res.stderr.strip() or add_res.stdout.strip()}",
         )
 
@@ -146,7 +149,7 @@ def sync_html_to_git(
     if commit_res is not None and commit_res.returncode != 0:
         return GitSyncResult(
             ok=False,
-            saved_path=target_path,
+            saved_path=html_path,
             message=f"git commit 실패: {commit_res.stderr.strip() or commit_res.stdout.strip()}",
         )
 
@@ -154,13 +157,13 @@ def sync_html_to_git(
     if not pushed:
         return GitSyncResult(
             ok=False,
-            saved_path=target_path,
+            saved_path=html_path,
             message=f"내 PC에는 커밋됐지만 GitHub push에 실패했습니다: {push_error}",
         )
 
     return GitSyncResult(
         ok=True,
-        saved_path=target_path,
+        saved_path=html_path,
         pushed=True,
         message=f"Git 저장소 push 완료: {rel_path}",
     )

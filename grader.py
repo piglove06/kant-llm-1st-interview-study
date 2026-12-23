@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -18,9 +19,14 @@ AUDIO_MIME_TYPES = {
 }
 
 
+REQUEST_TIMEOUT_MS = 10 * 60 * 1000  # 응답이 없을 때 무한정 기다리지 않도록 요청 1건당 10분 제한
+
 # Gemini 서버가 혼잡할 때(503 등) 같은 요청을 다시 보내기 전 대기 시간(초)
 RETRY_STATUS_CODES = {500, 502, 503, 504}
 RETRY_DELAYS_SEC = (10, 20, 40, 60, 60)
+
+
+_next_key_index = 0  # 다음 채점에 쓸 API 키 순서(앱을 다시 시작하면 첫 번째 키부터)
 
 
 class GraderError(Exception):
@@ -74,13 +80,20 @@ def _round_half(val: float) -> float:
 def compute_scores(
     payload: AudioEvaluationPayload,
     delivery_max: dict[str, float],
-    interviewer_scores: list[float],
 ) -> dict[str, float]:
-    """AI 항목별 점수를 바탕으로 정확성 평균, 전달력 환산/합산, Total을 계산한다."""
+    """AI 항목별 점수로 정확성 평균, 전달력 환산, Total을 계산한다(면접관 점수는 반영하지 않음)."""
     if not payload.questions:
         raise GraderError("schema", "평가된 질문 항목이 비어 있습니다.")
 
     accuracy_avg = round(sum(q.score for q in payload.questions) / len(payload.questions), 1)
+
+    # AI가 같은 항목을 두 번 주면 첫 번째만 쓰고, 빠뜨린 항목이 있으면 점수가 부풀려지므로 오류로 처리한다.
+    items: dict[str, DeliveryItemScore] = {}
+    for item in payload.delivery_items:
+        items.setdefault(item.key, item)
+    payload.delivery_items = list(items.values())
+    if any(max_p > 0 and key not in items for key, max_p in delivery_max.items()):
+        raise GraderError("schema", "AI가 전달력 항목 일부를 빠뜨렸습니다.")
 
     earned = 0.0
     possible = 0.0
@@ -88,30 +101,49 @@ def compute_scores(
         max_p = float(delivery_max.get(item.key, 0.0))
         if max_p <= 0 or item.points is None:
             continue
-        clamped = max(0.0, min(max_p, _round_half(float(item.points))))
-        earned += clamped
+        item.points = max(0.0, min(max_p, _round_half(float(item.points))))  # 결과 파일에도 같은 점수가 나오게 한다
+        earned += item.points
         possible += max_p
 
     if possible <= 0:
         raise GraderError("schema", "전달력 환산에 사용할 유효 항목이 없습니다.")
 
     delivery_ai = round((earned / possible) * 10.0, 1)
-    if interviewer_scores:
-        interviewer_avg = sum(interviewer_scores) / len(interviewer_scores)
-        delivery_final = round(delivery_ai * 0.5 + interviewer_avg * 0.5, 1)
-    else:
-        delivery_final = delivery_ai
-
-    total_score = round(accuracy_avg + delivery_final, 1)
+    total_score = round(accuracy_avg + delivery_ai, 1)
     return {
         "accuracy_score": accuracy_avg,
         "delivery_ai_score": delivery_ai,
-        "delivery_final_score": delivery_final,
+        "delivery_final_score": delivery_ai,
         "total_score": total_score,
     }
 
 
-def _call_with_retry(call: Callable[[], Any], on_retry: Callable[[int, int, int], None] | None = None) -> Any:
+def load_api_keys() -> list[str]:
+    """.env의 GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3 ...를 번호 순서대로 읽는다."""
+    numbered = []
+    for name, value in os.environ.items():
+        m = re.fullmatch(r"GEMINI_API_KEY(?:_(\d+))?", name)
+        if m:
+            numbered.append((int(m.group(1) or 1), value.strip()))
+    keys: list[str] = []
+    for _, key in sorted(numbered):
+        if key and not key.startswith("여기에") and key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _take_next_key() -> tuple[str, str]:
+    """이번 채점에 쓸 (키, "2/4" 형태의 순서)를 반환하고, 다음 채점은 다음 키를 쓰게 한다."""
+    global _next_key_index
+    keys = load_api_keys()
+    if not keys:
+        raise GraderError("api", ".env 파일에 유효한 GEMINI_API_KEY가 설정되지 않았습니다.")
+    index = _next_key_index % len(keys)
+    _next_key_index = index + 1
+    return keys[index], f"{index + 1}/{len(keys)}"
+
+
+def _call_with_retry(call: Callable[[], Any], on_retry: Callable[[str, int, int, int], None] | None = None) -> Any:
     """서버 혼잡 오류(500/502/503/504)면 점점 길게 기다렸다가 자동으로 다시 시도한다."""
     total = len(RETRY_DELAYS_SEC)
     for attempt in range(total + 1):
@@ -120,13 +152,14 @@ def _call_with_retry(call: Callable[[], Any], on_retry: Callable[[int, int, int]
         except APIError as e:
             if e.code not in RETRY_STATUS_CODES:
                 raise
+            label = f"Gemini 서버 {'혼잡' if e.code == 503 else '오류'}({e.code})"
             if attempt == total:
                 raise GraderError(
                     "busy",
-                    f"Gemini 서버가 혼잡해 자동으로 {total}번 다시 시도했지만 실패했습니다({e.code}). 몇 분 뒤에",
+                    f"{label}: 자동으로 {total}번 다시 시도했지만 실패했습니다. 몇 분 뒤 [AI 채점] 버튼을 다시 눌러 주세요.",
                 ) from e
             if on_retry:
-                on_retry(attempt + 1, total, RETRY_DELAYS_SEC[attempt])
+                on_retry(label, attempt + 1, total, RETRY_DELAYS_SEC[attempt])
             time.sleep(RETRY_DELAYS_SEC[attempt])
 
 
@@ -156,16 +189,12 @@ def evaluate_audio_interview(
     questions: str,
     extra_prompt: str,
     delivery_max: dict[str, float],
-    interviewer_scores: list[float],
-    on_retry: Callable[[int, int, int], None] | None = None,
+    on_retry: Callable[[str, int, int, int], None] | None = None,
 ) -> dict[str, Any]:
     """음성 파일을 Gemini API에 업로드하고 시니어 면접관 기준으로 채점한다."""
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key or api_key == "여기에_본인_API_키_입력":
-        raise GraderError("api", ".env 파일에 유효한 GEMINI_API_KEY가 설정되지 않았습니다.")
-
+    api_key, key_order = _take_next_key()
     model_name = os.getenv("GEMINI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_MS))
 
     suffix = Path(filename).suffix.lower() or ".mp3"
     mime_type = AUDIO_MIME_TYPES.get(suffix, "audio/mp3")
@@ -280,11 +309,15 @@ def evaluate_audio_interview(
         except Exception as e:
             raise GraderError("schema", f"JSON 형식 검증에 실패했습니다: {e}") from e
 
-        scores = compute_scores(payload, delivery_max, interviewer_scores)
+        scores = compute_scores(payload, delivery_max)  # 항목 점수를 배점 범위로 정리하므로 model_dump보다 먼저 실행
         return {
             "payload": payload.model_dump(),
             "scores": scores,
+            "key_order": key_order,
         }
+    except GraderError as e:
+        e.message = f"[API 키 {key_order}] {e.message}"
+        raise
     finally:
         if uploaded is not None:
             try:

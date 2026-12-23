@@ -2,7 +2,8 @@
 # (API 키 같은 비밀정보는 .env에 두고, 여기는 Git 자동 저장 등 일반 설정만 둡니다.)
 
 [git]
-# true로 바꾸면 AI 채점 완료 시 아래 Git 저장소에 자동 저장합니다.
+# true면 AI 채점 완료 시 결과 HTML을 Git에 자동으로 올립니다.
+# (false여도 결과 HTML은 아래 results_dir 폴더에 저장됩니다.)
 enabled = true
 
 # Git 저장소 경로 ("." 이면 현재 코드 폴더와 같은 레포에서 함께 관리)
@@ -18,5 +19,5 @@ branch = "main"
 week_folder_format = "{week}주차"
 
 # true면 git add + commit + push까지 자동 실행
-# false면 results/{week}주차/{이름}/ 폴더에 HTML 파일 복사까지만 실행
+# false면 results/{week}주차/{이름}/ 폴더에 HTML 파일 저장까지만 실행
 auto_push = true
