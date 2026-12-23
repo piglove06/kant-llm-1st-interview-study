@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>이정수 · 1주차 모의면접 결과</title>
+<style>
+  body { font-family: system-ui, "Malgun Gothic", sans-serif; max-width: 820px; margin: 32px auto; padding: 0 16px; color: #17201c; }
+  h1 { font-size: 22px; margin-bottom: 6px; }
+  h2 { border-bottom: 2px solid #0f6b56; padding-bottom: 4px; margin-top: 28px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { border-bottom: 1px solid #d9ded9; padding: 8px; text-align: left; vertical-align: top; }
+  .ts { color: #66706b; font-size: 0.9em; }
+  .q-box { margin: 12px 0; padding: 10px 12px; border: 1px solid #e2e6e3; border-radius: 8px; }
+</style>
+</head>
+<body>
+  <h1>이정수 · 1주차 RAG</h1>
+  <p>2026-12-23 · <b>Total 5.5 / 20</b> (정확성 3.0 + 전달력 2.5)</p>
+
+  <h2>정확성 (3.0 / 10)</h2>
+  <ul>
+    <li><b>장점</b>: 00:59 파인튜닝이 사전 학습 기반의 추가 학습이라는 기본 방향만 오류 없이 짚었습니다.</li>
+    <li><b>단점</b>: 00:30 RAG의 생성·보강과 01:02 파인튜닝의 태스크 적응 등 두 개념 모두 핵심이 빠져 정확도가 낮습니다.</li>
+    <li><b>기타</b>: RAG·파인튜닝의 정의와 작동 원리, 목적, 상호 차이점을 각 한 문장으로 요약해 소리 내 연습하세요.</li>
+  </ul>
+  
+            <div class="q-box">
+              <h3>Q1. RAG는 무엇인가요? — 2점 <span class="ts">(00:13)</span></h3>
+              <ul>
+                <li><b>장점</b>: 없음</li>
+                <li><b>단점</b>: 00:30 RAG를 단순 문서 검색으로만 설명해 검색 정보 기반 LLM 생성·보강과 환각 감소 핵심을 빠뜨렸습니다.</li>
+                <li><b>기타</b>: RAG는 외부 문서를 검색해 프롬프트에 보강하고 LLM이 근거 기반 답변을 생성해 환각을 줄이는 기법입니다.</li>
+              </ul>
+            </div>
+            
+            <div class="q-box">
+              <h3>Q2. 파인튜닝에 대해 생각나는 대로 말씀해 주세요. (목록 외) — 4점 <span class="ts">(00:56)</span></h3>
+              <ul>
+                <li><b>장점</b>: 00:59 사전 학습된 모델에 추가 학습을 수행한다는 가장 기본적인 전제는 오류 없이 짚었습니다.</li>
+                <li><b>단점</b>: 01:02 부족했던 부분이라는 표현이 모호하며 태스크 적응, 라벨 데이터, 가중치 갱신 설명이 빠졌습니다.</li>
+                <li><b>기타</b>: 파인튜닝은 사전 학습 모델의 가중치를 특정 태스크·도메인 데이터로 추가 학습해 성능을 최적화하는 기법입니다.</li>
+              </ul>
+            </div>
+            
+
+  <h2>전달력 (2.5 / 10)</h2>
+  <ul>
+    <li><b>장점</b>: 00:24 모르는 부분을 억지로 지어내지 않고 솔직하게 어려움을 표현한 점은 바람직합니다.</li>
+    <li><b>단점</b>: 00:36 말 반복과 중도 포기, 01:07 긴 침묵 등 답변 구조가 무너지고 핵심 용어를 풀지 못했습니다.</li>
+    <li><b>기타</b>: 어떤 질문이든 결론 한 줄, 원리 한 줄, 예시 한 줄의 3단 구조로 30초 안에 말하는 연습을 하세요.</li>
+  </ul>
+  <p><b>말하기·억양 코멘트</b>: 00:13~00:24 구간에서 &#x27;래그&#x27;, &#x27;어&#x27;를 반복하며 긴 뜸을 들였고, 00:36~00:46에는 문장을 끝맺지 못한 채 말끝을 흐리며 당황한 웃음으로 마무리했습니다. 전반적으로 말 속도가 느리고 불안정하며 억양이 위축되어 있었고, 01:07~01:16에는 &#x27;음&#x27;, &#x27;일단&#x27; 이후 약 9초간 침묵이 이어졌습니다.</p>
+  <table>
+    <tr><th>항목</th><th>점수</th><th>근거 시각</th><th>이유</th></tr>
+    <tr><td>질문 적합성</td><td>1.0점</td><td>00:13</td><td>00:13 RAG 질문에 생각이 안 난다며 답을 피했고, 00:56 파인튜닝 질문에도 핵심 목적에 닿지 못한 채 한 문장으로 끝냈습니다.</td></tr><tr><td>답변 구조·간결성</td><td>0.5점</td><td>00:36</td><td>00:36 반복 후 말을 끊고 01:07 침묵으로 종료해 결론-근거-예시 구조와 완결된 답변 형식이 전혀 없었습니다.</td></tr><tr><td>이해 용이성</td><td>0.5점</td><td>00:30</td><td>00:30 RAG를 단순 문서 검색으로 오해하게 말하고 00:59 사전 학습 개념도 풀어 설명하지 않아 이해가 어렵습니다.</td></tr><tr><td>꼬리질문 대응</td><td>제외</td><td>00:48</td><td>00:48 이전 답변에 대한 꼬리질문 없이 다른 주제(파인튜닝) 질문으로 넘어가 평가할 상황이 없었습니다.</td></tr>
+  </table>
+
+  <h2>면접관 의견</h2><p>평균 점수: 10.0 / 10 (Total에 반영하지 않음)</p><ul><li><b>이정원</b>: 10점 — 그으으으냥</li><li><b>이정로</b>: 10점 — 저어어엄수테스트</li></ul>
+</body>
+</html>
