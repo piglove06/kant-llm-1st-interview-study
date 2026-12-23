@@ -1,0 +1,22 @@
+# KANT 모의면접 채점기 설정 파일
+# (API 키 같은 비밀정보는 .env에 두고, 여기는 Git 자동 저장 등 일반 설정만 둡니다.)
+
+[git]
+# true로 바꾸면 AI 채점 완료 시 아래 Git 저장소에 자동 저장합니다.
+enabled = false
+
+# Git 저장소 경로 ("." 이면 현재 코드 폴더와 같은 레포에서 함께 관리)
+repo_path = "."
+
+# 결과 파일을 모아 둘 상위 폴더 이름 (예: results/1주차/이정수/...)
+results_dir = "results"
+
+# push할 브랜치 이름 (보통 "main")
+branch = "main"
+
+# 주차 폴더 이름 형식 ({week} 자리에 주차 숫자가 들어갑니다)
+week_folder_format = "{week}주차"
+
+# true면 git add + commit + push까지 자동 실행
+# false면 results/{week}주차/{이름}/ 폴더에 HTML 파일 복사까지만 실행
+auto_push = true
