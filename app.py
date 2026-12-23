@@ -222,8 +222,13 @@ with tab_run:
                 int_records.append({"name": name, "score": None, "reason": rs})
 
         if st.button("AI 채점", type="primary", disabled=audio_file is None, key="btn_grade"):
+            retry_notice = st.empty()
+
+            def _show_retry(attempt: int, total: int, delay: int) -> None:
+                retry_notice.info(f"Gemini 서버가 혼잡합니다. {delay}초 뒤 자동으로 다시 시도합니다 ({attempt}/{total}).")
+
             try:
-                with st.spinner("음성 업로드 및 시니어 면접관 AI 채점 중... (최대 1~2분 소요)"):
+                with st.spinner("음성 업로드 및 시니어 면접관 AI 채점 중... (보통 1~2분, 서버 혼잡 시 더 걸림)"):
                     result = evaluate_audio_interview(
                         audio_bytes=audio_file.getvalue(),
                         filename=audio_file.name,
@@ -234,7 +239,9 @@ with tab_run:
                         extra_prompt=current_week["extra_prompt"],
                         delivery_max=current_week["delivery_max"],
                         interviewer_scores=int_scores,
+                        on_retry=_show_retry,
                     )
+                retry_notice.empty()
                 scores = result["scores"]
                 payload = result["payload"]
                 record = {
@@ -264,7 +271,9 @@ with tab_run:
                     else:
                         st.warning(f"Git 자동 저장 안내: {git_res.message}")
             except GraderError as e:
+                retry_notice.empty()
                 labels = {
+                    "busy": "Gemini 서버 혼잡",
                     "upload": "업로드 실패",
                     "quota": "API 한도 초과",
                     "schema": "JSON 형식 오류",

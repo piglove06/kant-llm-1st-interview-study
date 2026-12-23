@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 import tomllib
@@ -51,16 +52,44 @@ def _safe_name(name: str) -> str:
     return cleaned or "unknown"
 
 
-def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-    )
+def _run_git(args: list[str], cwd: Path, timeout: int = 30) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(args, 1, "", f"{timeout}초 안에 끝나지 않았습니다. GitHub 로그인 상태를 확인하세요.")
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(args, 1, "", "git 프로그램을 찾을 수 없습니다.")
+
+
+def _push(repo_dir: Path, branch: str) -> tuple[bool, str]:
+    """push한다. GitHub에 먼저 올라간 커밋이 있어 거절되면 합친 뒤 한 번 더 push한다."""
+    res = _run_git(["push", "origin", branch], cwd=repo_dir, timeout=120)
+    if res.returncode == 0:
+        return True, ""
+    error = res.stderr.strip() or res.stdout.strip()
+    if "rejected" not in error:
+        return False, error
+
+    fetch = _run_git(["fetch", "origin", branch], cwd=repo_dir, timeout=120)
+    if fetch.returncode != 0:
+        return False, fetch.stderr.strip() or fetch.stdout.strip()
+    merge = _run_git(["merge", "--no-edit", "FETCH_HEAD"], cwd=repo_dir)
+    if merge.returncode != 0:
+        _run_git(["merge", "--abort"], cwd=repo_dir)
+        detail = merge.stderr.strip() or merge.stdout.strip()
+        return False, f"GitHub의 내용과 자동으로 합치지 못했습니다. 직접 합쳐야 합니다: {detail}"
+
+    res = _run_git(["push", "origin", branch], cwd=repo_dir, timeout=120)
+    return res.returncode == 0, res.stderr.strip() or res.stdout.strip()
 
 
 def sync_html_to_git(
@@ -111,20 +140,22 @@ def sync_html_to_git(
         )
 
     commit_msg = f"Add {week_folder} {candidate} 모의면접 결과"
-    commit_res = _run_git(["commit", "-m", commit_msg], cwd=repo_dir)
-    if commit_res.returncode != 0 and "nothing to commit" not in (commit_res.stdout + commit_res.stderr).lower():
+    # 바뀐 내용이 있을 때만, 이 결과 파일만 커밋한다(다른 파일의 변경은 건드리지 않음)
+    changed = _run_git(["diff", "--cached", "--quiet", "--", rel_path], cwd=repo_dir).returncode != 0
+    commit_res = _run_git(["commit", "-m", commit_msg, "--", rel_path], cwd=repo_dir) if changed else None
+    if commit_res is not None and commit_res.returncode != 0:
         return GitSyncResult(
             ok=False,
             saved_path=target_path,
             message=f"git commit 실패: {commit_res.stderr.strip() or commit_res.stdout.strip()}",
         )
 
-    push_res = _run_git(["push", "origin", cfg.branch], cwd=repo_dir)
-    if push_res.returncode != 0:
+    pushed, push_error = _push(repo_dir, cfg.branch)
+    if not pushed:
         return GitSyncResult(
             ok=False,
             saved_path=target_path,
-            message=f"git push 실패 (로컬 복사는 완료됨): {push_res.stderr.strip() or push_res.stdout.strip()}",
+            message=f"내 PC에는 커밋됐지만 GitHub push에 실패했습니다: {push_error}",
         )
 
     return GitSyncResult(

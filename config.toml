@@ -3,7 +3,7 @@
 
 [git]
 # true로 바꾸면 AI 채점 완료 시 아래 Git 저장소에 자동 저장합니다.
-enabled = false
+enabled = true
 
 # Git 저장소 경로 ("." 이면 현재 코드 폴더와 같은 레포에서 함께 관리)
 repo_path = "."

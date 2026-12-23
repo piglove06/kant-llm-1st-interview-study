@@ -2,7 +2,7 @@ import os
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from google import genai
 from google.genai import types
@@ -18,8 +18,13 @@ AUDIO_MIME_TYPES = {
 }
 
 
+# Gemini 서버가 혼잡할 때(503 등) 같은 요청을 다시 보내기 전 대기 시간(초)
+RETRY_STATUS_CODES = {500, 502, 503, 504}
+RETRY_DELAYS_SEC = (10, 20, 40, 60, 60)
+
+
 class GraderError(Exception):
-    def __init__(self, category: Literal["upload", "quota", "schema", "api"], message: str):
+    def __init__(self, category: Literal["upload", "quota", "schema", "api", "busy"], message: str):
         super().__init__(message)
         self.category = category
         self.message = message
@@ -106,6 +111,25 @@ def compute_scores(
     }
 
 
+def _call_with_retry(call: Callable[[], Any], on_retry: Callable[[int, int, int], None] | None = None) -> Any:
+    """서버 혼잡 오류(500/502/503/504)면 점점 길게 기다렸다가 자동으로 다시 시도한다."""
+    total = len(RETRY_DELAYS_SEC)
+    for attempt in range(total + 1):
+        try:
+            return call()
+        except APIError as e:
+            if e.code not in RETRY_STATUS_CODES:
+                raise
+            if attempt == total:
+                raise GraderError(
+                    "busy",
+                    f"Gemini 서버가 혼잡해 자동으로 {total}번 다시 시도했지만 실패했습니다({e.code}). 몇 분 뒤에",
+                ) from e
+            if on_retry:
+                on_retry(attempt + 1, total, RETRY_DELAYS_SEC[attempt])
+            time.sleep(RETRY_DELAYS_SEC[attempt])
+
+
 def _wait_until_active(client: genai.Client, uploaded: Any, timeout_sec: int = 90) -> Any:
     """대용량 음성 파일 업로드 후 Gemini 서버 처리가 끝날 때까지 대기한다."""
     deadline = time.monotonic() + timeout_sec
@@ -133,6 +157,7 @@ def evaluate_audio_interview(
     extra_prompt: str,
     delivery_max: dict[str, float],
     interviewer_scores: list[float],
+    on_retry: Callable[[int, int, int], None] | None = None,
 ) -> dict[str, Any]:
     """음성 파일을 Gemini API에 업로드하고 시니어 면접관 기준으로 채점한다."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -153,9 +178,12 @@ def evaluate_audio_interview(
             tmp_path = Path(tmp.name)
 
         try:
-            uploaded = client.files.upload(
-                file=str(tmp_path),
-                config=types.UploadFileConfig(mime_type=mime_type),
+            uploaded = _call_with_retry(
+                lambda: client.files.upload(
+                    file=str(tmp_path),
+                    config=types.UploadFileConfig(mime_type=mime_type),
+                ),
+                on_retry,
             )
             uploaded = _wait_until_active(client, uploaded)
         except GraderError:
@@ -215,16 +243,21 @@ def evaluate_audio_interview(
 """.strip()
 
         try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=[uploaded, user_prompt],
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.0,
-                    response_mime_type="application/json",
-                    response_schema=AudioEvaluationPayload,
+            response = _call_with_retry(
+                lambda: client.models.generate_content(
+                    model=model_name,
+                    contents=[uploaded, user_prompt],
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=0.0,
+                        response_mime_type="application/json",
+                        response_schema=AudioEvaluationPayload,
+                    ),
                 ),
+                on_retry,
             )
+        except GraderError:
+            raise
         except APIError as e:
             if e.code == 429:
                 raise GraderError("quota", f"API 요청 한도(429)를 초과했습니다: {e.message}") from e
